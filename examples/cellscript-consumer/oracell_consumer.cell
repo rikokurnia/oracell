@@ -1,0 +1,192 @@
+import "tx"
+
+extern (
+	func ckb_load_cell_by_field(addr *uint8, len *uint64, offset uint64, index uint64, source uint64, field uint64) int
+	func ckb_load_witness(addr *uint8, len *uint64, offset uint64, index uint64, source uint64) int
+)
+
+const (
+	CKB_SUCCESS              = 0
+	CKB_SOURCE_INPUT         = 1
+	CKB_CELL_FIELD_LOCK_HASH = 3
+
+	ERR_INVALID_ARGS     = 10
+	ERR_NO_COSIGNER      = 11
+	ERR_NO_ORACLE_WIT    = 12
+	ERR_PRICE_TOO_LOW    = 13
+	ERR_STALE_COSIGN_TIP = 14
+
+	ORCL_WITNESS_LEN = 184
+)
+
+func readU64LE(b []byte, off uint64) uint64 {
+	ret := uint64(b[off]) & uint64(0xff)
+	ret = ret | ((uint64(b[off+1]) & uint64(0xff)) << 8)
+	ret = ret | ((uint64(b[off+2]) & uint64(0xff)) << 16)
+	ret = ret | ((uint64(b[off+3]) & uint64(0xff)) << 24)
+	ret = ret | ((uint64(b[off+4]) & uint64(0xff)) << 32)
+	ret = ret | ((uint64(b[off+5]) & uint64(0xff)) << 40)
+	ret = ret | ((uint64(b[off+6]) & uint64(0xff)) << 48)
+	ret = ret | ((uint64(b[off+7]) & uint64(0xff)) << 56)
+	return ret
+}
+
+func readU32LE(b []byte, off uint64) uint64 {
+	v := (uint32(b[off]) & uint32(0xff)) | ((uint32(b[off+1]) & uint32(0xff)) << uint32(8)) | ((uint32(b[off+2]) & uint32(0xff)) << uint32(16)) | ((uint32(b[off+3]) & uint32(0xff)) << uint32(24))
+	return uint64(v)
+}
+
+func hasCosignerInput(expectedBuf []byte, expectedOff uint64) uint64 {
+	for idx := 0; idx < 64; idx++ {
+		lockHash := make([]byte, 32, 32)
+		var size uint64 = 32
+		err := ckb_load_cell_by_field(&lockHash[0], &size, 0, uint64(idx), CKB_SOURCE_INPUT, CKB_CELL_FIELD_LOCK_HASH)
+		if err != CKB_SUCCESS {
+			return 0
+		}
+		if size == 32 {
+			var match uint64 = 1
+			var bi uint64 = expectedOff
+			for i := 0; i < 32; i++ {
+				if lockHash[i] != expectedBuf[bi] {
+					match = 0
+				}
+				bi++
+			}
+			if match == 1 {
+				return 1
+			}
+		}
+	}
+	return 0
+}
+
+func loadInputWitness(index uint64) []byte {
+	buf := make([]byte, 1024, 1024)
+	var size uint64 = 1024
+	err := ckb_load_witness(&buf[0], &size, 0, index, CKB_SOURCE_INPUT)
+	if err != CKB_SUCCESS {
+		return []byte{}
+	}
+	out := make([]byte, uint32(size), uint32(size))
+	for i := 0; i < 1024; i++ {
+		if uint64(i) >= size {
+			break
+		}
+		out[i] = buf[i]
+	}
+	return out
+}
+
+func isOrclHeader(buf []byte, off uint64) bool {
+	if buf[off] != byte(0x4f) {
+		return false
+	}
+	if buf[off+1] != byte(0x52) {
+		return false
+	}
+	if buf[off+2] != byte(0x43) {
+		return false
+	}
+	if buf[off+3] != byte(0x4c) {
+		return false
+	}
+	if buf[off+4] != byte(1) {
+		return false
+	}
+	return true
+}
+
+func findOrclOffset(w []byte) int {
+	wlen := uint64(len(w))
+	if wlen == ORCL_WITNESS_LEN {
+		if isOrclHeader(w, 0) {
+			return 0
+		}
+	}
+	if wlen >= 16 {
+		totalSize := readU32LE(w, 0)
+		if totalSize == wlen {
+			off0 := readU32LE(w, 4)
+			off1 := readU32LE(w, 8)
+			off2 := readU32LE(w, 12)
+			if off0 == 16 {
+				if off1 >= off0 {
+					if off2 >= off1 {
+						if off2 <= totalSize {
+							if totalSize-off2 >= 4+ORCL_WITNESS_LEN {
+								itemLen := readU32LE(w, off2)
+								if itemLen == ORCL_WITNESS_LEN {
+									if isOrclHeader(w, off2+4) {
+										return int(off2 + 4)
+									}
+								}
+							}
+							if off2-off1 >= 4+ORCL_WITNESS_LEN {
+								itemLen := readU32LE(w, off1)
+								if itemLen == ORCL_WITNESS_LEN {
+									if isOrclHeader(w, off1+4) {
+										return int(off1 + 4)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return -1
+}
+
+func main() {
+	scriptBytes := tx.checkedLoadScript()
+	slen := uint64(len(scriptBytes))
+	if slen < 20 {
+		return ERR_INVALID_ARGS
+	}
+	offArgs := readU32LE(scriptBytes, 12)
+	if offArgs+4 > slen {
+		return ERR_INVALID_ARGS
+	}
+	argsLen := readU32LE(scriptBytes, offArgs)
+	if argsLen != 48 {
+		return ERR_INVALID_ARGS
+	}
+	argsStart := offArgs + 4
+	if argsStart+48 > slen {
+		return ERR_INVALID_ARGS
+	}
+
+	minPriceScaled := readU64LE(scriptBytes, argsStart+32)
+	minBlockNumber := readU64LE(scriptBytes, argsStart+40)
+
+	// 1. On-chain co-signer freshness check: co-signer input cell must be unlocked.
+	cosigned := hasCosignerInput(scriptBytes, argsStart)
+	if cosigned != 1 {
+		return ERR_NO_COSIGNER
+	}
+
+	// 2. Locate the 184-byte Oracell witness (raw or Molecule WitnessArgs).
+	for idx := 0; idx < 16; idx++ {
+		w := loadInputWitness(uint64(idx))
+		if uint64(len(w)) == 0 {
+			break
+		}
+		off := findOrclOffset(w)
+		if off >= 0 {
+			uoff := uint64(off)
+			priceScaled := readU64LE(w, uoff+21)
+			if priceScaled < minPriceScaled {
+				return ERR_PRICE_TOO_LOW
+			}
+			blockNumber := readU64LE(w, uoff+38)
+			if blockNumber < minBlockNumber {
+				return ERR_STALE_COSIGN_TIP
+			}
+			return 0
+		}
+	}
+
+	return ERR_NO_ORACLE_WIT
+}

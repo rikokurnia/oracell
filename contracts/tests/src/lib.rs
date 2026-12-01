@@ -413,4 +413,233 @@ mod tests {
             witness_cycles.iter().sum::<u64>(),
         );
     }
+
+    #[test]
+    fn test_cellscript_consumer_with_cosigner_freshness_and_oracell_verifier() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let cellscript_bin_path = manifest_dir
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("examples/cellscript-consumer/build/oracell_consumer.out");
+        assert!(
+            cellscript_bin_path.exists(),
+            "CellScript consumer binary not found at {:?}",
+            cellscript_bin_path
+        );
+        let cellscript_bin: Bytes = fs::read(cellscript_bin_path).unwrap().into();
+
+        let mut context = Context::default();
+        let verifier_out_point = context.deploy_cell(load_verifier_binary());
+        let consumer_out_point = context.deploy_cell(cellscript_bin);
+        let always_success_out_point = context.deploy_cell(ALWAYS_SUCCESS.clone());
+
+        let header_200 = make_header(200, 7);
+        context.insert_header(header_200.clone());
+        let tip_hash: [u8; 32] = header_200.hash().as_slice().try_into().unwrap();
+
+        let (pubkey, oracle_witness) =
+            build_signed_witness(TEST_PRIVKEY_HEX, "CKB/USDT", 90_000, 200, tip_hash);
+
+        let cosigner_lock = context
+            .build_script(&always_success_out_point, Bytes::from(vec![0xAAu8]))
+            .unwrap();
+        let cosigner_lock_hash: [u8; 32] = cosigner_lock.calc_script_hash().as_slice().try_into().unwrap();
+        let other_lock = context
+            .build_script(&always_success_out_point, Bytes::from(vec![0xBBu8]))
+            .unwrap();
+
+        let oracell_type_script = context
+            .build_script(&verifier_out_point, Bytes::copy_from_slice(&pubkey))
+            .unwrap();
+
+        let build_consumer_args = |lock_hash: [u8; 32], min_price: u64, min_block: u64| -> Bytes {
+            let mut args = Vec::with_capacity(48);
+            args.extend_from_slice(&lock_hash);
+            args.extend_from_slice(&min_price.to_le_bytes());
+            args.extend_from_slice(&min_block.to_le_bytes());
+            Bytes::from(args)
+        };
+
+        // 1) Valid transaction: co-signer input + valid Oracell proof (price=90_000 >= 85_000, block=200 >= 199)
+        let consumer_script = context
+            .build_script(
+                &consumer_out_point,
+                build_consumer_args(cosigner_lock_hash, 85_000, 199),
+            )
+            .unwrap();
+        let inp1 = context.create_cell(
+            CellOutput::new_builder()
+                .capacity(1000_0000_0000u64.pack())
+                .lock(cosigner_lock.clone())
+                .build(),
+            Bytes::new(),
+        );
+        let tx_valid = TransactionBuilder::default()
+            .input(CellInput::new_builder().previous_output(inp1).build())
+            .output(
+                CellOutput::new_builder()
+                    .capacity(500_0000_0000u64.pack())
+                    .lock(cosigner_lock.clone())
+                    .type_(Some(oracell_type_script.clone()).pack())
+                    .build(),
+            )
+            .output(
+                CellOutput::new_builder()
+                    .capacity(499_0000_0000u64.pack())
+                    .lock(cosigner_lock.clone())
+                    .type_(Some(consumer_script.clone()).pack())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack())
+            .output_data(Bytes::new().pack())
+            .header_dep(header_200.hash())
+            .witness(Bytes::from(oracle_witness.clone()).pack())
+            .build();
+        let tx_valid = context.complete_tx(tx_valid);
+        let combined_cycles = context
+            .verify_tx(&tx_valid, MAX_CYCLES)
+            .expect("CellScript consumer + Oracell verifier should pass with co-signer");
+        println!(
+            "CELLSCRIPT_CONSUMER_CYCLES (oracell-verifier + cellscript-consumer): {}",
+            combined_cycles
+        );
+
+        // 2) Missing co-signer input lock -> rejected by CellScript consumer
+        let inp2 = context.create_cell(
+            CellOutput::new_builder()
+                .capacity(1000_0000_0000u64.pack())
+                .lock(other_lock.clone())
+                .build(),
+            Bytes::new(),
+        );
+        let tx_no_cosigner = TransactionBuilder::default()
+            .input(CellInput::new_builder().previous_output(inp2).build())
+            .output(
+                CellOutput::new_builder()
+                    .capacity(999_0000_0000u64.pack())
+                    .lock(other_lock.clone())
+                    .type_(Some(consumer_script).pack())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack())
+            .header_dep(header_200.hash())
+            .witness(Bytes::from(oracle_witness.clone()).pack())
+            .build();
+        let tx_no_cosigner = context.complete_tx(tx_no_cosigner);
+        assert!(
+            context.verify_tx(&tx_no_cosigner, MAX_CYCLES).is_err(),
+            "CellScript consumer must reject tx without co-signer input"
+        );
+
+        // 3) Price below min_price_scaled (90_000 < 95_000) -> rejected by CellScript consumer
+        let consumer_high_floor = context
+            .build_script(
+                &consumer_out_point,
+                build_consumer_args(cosigner_lock_hash, 95_000, 199),
+            )
+            .unwrap();
+        let inp3 = context.create_cell(
+            CellOutput::new_builder()
+                .capacity(1000_0000_0000u64.pack())
+                .lock(cosigner_lock.clone())
+                .build(),
+            Bytes::new(),
+        );
+        let tx_low_price = TransactionBuilder::default()
+            .input(CellInput::new_builder().previous_output(inp3).build())
+            .output(
+                CellOutput::new_builder()
+                    .capacity(999_0000_0000u64.pack())
+                    .lock(cosigner_lock.clone())
+                    .type_(Some(consumer_high_floor).pack())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack())
+            .header_dep(header_200.hash())
+            .witness(Bytes::from(oracle_witness.clone()).pack())
+            .build();
+        let tx_low_price = context.complete_tx(tx_low_price);
+        assert!(
+            context.verify_tx(&tx_low_price, MAX_CYCLES).is_err(),
+            "CellScript consumer must reject price below min_price_scaled"
+        );
+
+        // 4) Quote older than co-signer min_block_number (200 < 201) -> rejected by CellScript consumer
+        let consumer_newer_tip = context
+            .build_script(
+                &consumer_out_point,
+                build_consumer_args(cosigner_lock_hash, 85_000, 201),
+            )
+            .unwrap();
+        let inp4 = context.create_cell(
+            CellOutput::new_builder()
+                .capacity(1000_0000_0000u64.pack())
+                .lock(cosigner_lock.clone())
+                .build(),
+            Bytes::new(),
+        );
+        let tx_stale_cosign = TransactionBuilder::default()
+            .input(CellInput::new_builder().previous_output(inp4).build())
+            .output(
+                CellOutput::new_builder()
+                    .capacity(999_0000_0000u64.pack())
+                    .lock(cosigner_lock.clone())
+                    .type_(Some(consumer_newer_tip).pack())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack())
+            .header_dep(header_200.hash())
+            .witness(Bytes::from(oracle_witness.clone()).pack())
+            .build();
+        let tx_stale_cosign = context.complete_tx(tx_stale_cosign);
+        assert!(
+            context.verify_tx(&tx_stale_cosign, MAX_CYCLES).is_err(),
+            "CellScript consumer must reject quote older than co-signer min_block_number"
+        );
+
+        // 5) Tampered witness price (valid co-signer + high price, but invalid Schnorr sig) -> rejected by oracell-verifier
+        let mut tampered_witness = oracle_witness;
+        tampered_witness[21] ^= 0xff;
+        let inp5 = context.create_cell(
+            CellOutput::new_builder()
+                .capacity(1000_0000_0000u64.pack())
+                .lock(cosigner_lock.clone())
+                .build(),
+            Bytes::new(),
+        );
+        let consumer_ok = context
+            .build_script(
+                &consumer_out_point,
+                build_consumer_args(cosigner_lock_hash, 85_000, 199),
+            )
+            .unwrap();
+        let tx_tampered = TransactionBuilder::default()
+            .input(CellInput::new_builder().previous_output(inp5).build())
+            .output(
+                CellOutput::new_builder()
+                    .capacity(500_0000_0000u64.pack())
+                    .lock(cosigner_lock.clone())
+                    .type_(Some(oracell_type_script).pack())
+                    .build(),
+            )
+            .output(
+                CellOutput::new_builder()
+                    .capacity(499_0000_0000u64.pack())
+                    .lock(cosigner_lock)
+                    .type_(Some(consumer_ok).pack())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack())
+            .output_data(Bytes::new().pack())
+            .header_dep(header_200.hash())
+            .witness(Bytes::from(tampered_witness).pack())
+            .build();
+        let tx_tampered = context.complete_tx(tx_tampered);
+        assert!(
+            context.verify_tx(&tx_tampered, MAX_CYCLES).is_err(),
+            "oracell-verifier must reject tampered Oracell witness"
+        );
+    }
 }

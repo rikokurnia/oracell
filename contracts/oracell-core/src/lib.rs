@@ -1,7 +1,10 @@
 #![no_std]
 
-use k256::schnorr::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
+
+extern "C" {
+    fn oracell_schnorr_verify(sig64: *const u8, msg32: *const u8, pubkey32: *const u8) -> i32;
+}
 
 pub const PAYLOAD_SIZE: usize = 88;
 pub const PUBKEY_SIZE: usize = 32;
@@ -201,15 +204,19 @@ pub fn verify_schnorr_signature(
         return Err(VerifierError::PubkeyMismatch);
     }
 
-    let verifying_key =
-        VerifyingKey::from_bytes(&witness.pubkey).map_err(|_| VerifierError::InvalidSignature)?;
-    let sig =
-        Signature::try_from(&witness.signature[..]).map_err(|_| VerifierError::InvalidSignature)?;
-
     let digest = Sha256::digest(witness.payload_bytes);
-    verifying_key
-        .verify_raw(&digest, &sig)
-        .map_err(|_| VerifierError::InvalidSignature)
+    let ok = unsafe {
+        oracell_schnorr_verify(
+            witness.signature.as_ptr(),
+            digest.as_ptr(),
+            witness.pubkey.as_ptr(),
+        )
+    };
+    if ok == 1 {
+        Ok(())
+    } else {
+        Err(VerifierError::InvalidSignature)
+    }
 }
 
 pub fn verify_tip_header_binding(
