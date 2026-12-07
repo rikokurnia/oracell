@@ -103,7 +103,7 @@ export default function Docs() {
             <p>
               <a
                 className="text-link"
-                href="https://pudge.explorer.nervos.org/transaction/0x14beb0d8c0bc0b2a2f1c4aa788c3171284b4c5443074a28059e234cc5bf0ee90"
+                href="https://pudge.explorer.nervos.org/transaction/0xb030d1def96138a63a6a55d6f46299dbcfd1561a97ffa46eafffa22e596be8f5"
               >
                 View confirmed Pudge proof ↗
               </a>

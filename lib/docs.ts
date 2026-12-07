@@ -134,7 +134,7 @@ export const docsSections = [
   {
     id: "changelog",
     title: "Changelog",
-    body: "The explorer now reads current signed feeds from the aggregator. Documentation matches the SDK client, 184-byte proof encoding, proof injection helper, and CKB-VM verifier error codes.",
+    body: "The CKB-VM verifier now uses bitcoin-core/secp256k1 (1,136,575 emulator cycles; 2,805,767 RPC cycles on Pudge including lock, down from 5,530,230 with k256) and ships with a CellScript co-signer consumer example. The explorer reads live signed feeds from the aggregator, and documentation matches the SDK client, 184-byte proof encoding, proof injection helper, and verifier error codes.",
   },
 ];
 export const pageText = `# Build with Oracell\n\nIntegrate signed market data into your CKB application.\n\n## Start with the SDK\n\n${sdkCode}\n\n${docsSections.map((s) => `## ${s.title}\n\n${s.body}${s.id === "payload-structure" ? "\n\nField | Offset | Bytes | Encoding\n" + payloadFields.map((row) => row.join(" | ")).join("\n") : ""}${s.id === "verifier-errors" ? "\n\nCode | Error | Meaning\n" + verifierErrors.map((row) => row.join(" | ")).join("\n") : ""}`).join("\n\n")}`;
