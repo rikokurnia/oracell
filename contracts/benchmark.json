@@ -1,4 +1,4 @@
 {
   "baseline": { "submitted": 20, "verified": 1, "conflicts": 19, "cycles": 2107 },
-  "oracell": { "submitted": 100, "verified": 100, "conflicts": 0, "minCycles": 1122550, "maxCycles": 1122550, "totalCycles": 112255000 }
+  "oracell": { "submitted": 100, "verified": 100, "conflicts": 0, "minCycles": 1136575, "maxCycles": 1136575, "totalCycles": 113657500 }
 }
