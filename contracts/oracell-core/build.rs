@@ -16,7 +16,6 @@ fn main() {
     build
         .file(vendor_dir.join("src/precomputed_ecmult.c"))
         .file(vendor_dir.join("src/precomputed_ecmult_gen.c"))
-        .file(vendor_dir.join("src/secp256k1.c"))
         .file(manifest_dir.join("c/oracell_secp256k1.c"))
         .include(vendor_dir.join("include"))
         .include(vendor_dir.join("src"))
@@ -43,7 +42,9 @@ fn main() {
             .no_default_flags(true)
             .flag("--target=riscv64-unknown-elf")
             .flag("-march=rv64imc_zba_zbb_zbc_zbs")
-            .flag("-O2")
+            .flag("-Os")
+            .flag("-fno-asynchronous-unwind-tables")
+            .flag("-fno-unwind-tables")
             .flag("-fdata-sections")
             .flag("-ffunction-sections")
             .flag("-nostdinc")

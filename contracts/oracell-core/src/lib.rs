@@ -1,9 +1,12 @@
 #![no_std]
 
-use sha2::{Digest, Sha256};
-
 extern "C" {
-    fn oracell_schnorr_verify(sig64: *const u8, msg32: *const u8, pubkey32: *const u8) -> i32;
+    fn oracell_schnorr_verify_payload(
+        sig64: *const u8,
+        payload: *const u8,
+        payload_len: usize,
+        pubkey32: *const u8,
+    ) -> i32;
 }
 
 pub const PAYLOAD_SIZE: usize = 88;
@@ -204,11 +207,11 @@ pub fn verify_schnorr_signature(
         return Err(VerifierError::PubkeyMismatch);
     }
 
-    let digest = Sha256::digest(witness.payload_bytes);
     let ok = unsafe {
-        oracell_schnorr_verify(
+        oracell_schnorr_verify_payload(
             witness.signature.as_ptr(),
-            digest.as_ptr(),
+            witness.payload_bytes.as_ptr(),
+            witness.payload_bytes.len(),
             witness.pubkey.as_ptr(),
         )
     };
